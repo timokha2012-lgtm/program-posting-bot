@@ -8,21 +8,21 @@ Telegram-бот, публикующий посты по "Программе во
 - **Сб, 18:00** — диагностический пост-воронка в @ya_lichnost_bot
 - **Вс** — без постов
 
-## Каналы
-Постит одновременно в:
-- @go_rehab
-- @Helpforaddicts
+## Канал
+Публикует в @go_rehab.
 
 ## Стек
 - Node.js 18+
 - node-cron — для расписания
-- Anthropic Claude Sonnet 4 — генерация постов
+- VseGPT (OpenAI-compatible API) — генерация постов
 - Telegram Bot API — публикация
 - Деплой: Railway
 
 ## Переменные окружения
 - `TG_TOKEN` — токен бота от @BotFather
-- `ANTHROPIC_KEY` — API-ключ Anthropic (от console.anthropic.com)
+- `AI_COMPAT_API_KEY` — API-ключ VseGPT
+- `AI_COMPAT_BASE_URL` — по умолчанию `https://api.vsegpt.ru/v1`
+- `AI_COMPAT_MODEL` — по умолчанию `openai/gpt-4.1-mini`
 - `START_DATE` — дата старта программы в формате YYYY-MM-DD (по умолчанию 2026-05-12)
 
 ## Структура файлов
@@ -43,5 +43,5 @@ node index.js --test-diagnostic # диагностический пост сей
 ## Установка локально (для разработки)
 ```bash
 npm install
-TG_TOKEN=xxx ANTHROPIC_KEY=yyy node index.js
+TG_TOKEN=xxx AI_COMPAT_API_KEY=yyy node index.js
 ```

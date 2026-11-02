@@ -15,18 +15,20 @@ const { deepPostPrompt, practicePostPrompt, diagnosticPostPrompt } = require('./
 
 // ─────────── НАСТРОЙКИ (берутся из переменных окружения Railway) ───────────
 const TG_TOKEN       = process.env.TG_TOKEN;        // токен от @BotFather
-const ANTHROPIC_KEY  = process.env.ANTHROPIC_KEY;   // ключ от console.anthropic.com
+const AI_API_KEY     = process.env.AI_COMPAT_API_KEY || process.env.VSEGPT_API_KEY;
+const AI_BASE_URL    = (process.env.AI_COMPAT_BASE_URL || 'https://api.vsegpt.ru/v1').replace(/\/+$/, '');
+const AI_MODEL       = process.env.AI_COMPAT_MODEL || process.env.VSEGPT_MODEL || 'openai/gpt-4.1-mini';
 const CHANNELS       = ['@go_rehab'];
 const START_DATE     = process.env.START_DATE || '2026-05-12'; // дата старта программы
 const TIMEZONE       = 'Europe/Moscow';
 
 // Проверки на запуске — если что-то не так, бот сразу скажет
-if (!TG_TOKEN)      { console.error('❌ TG_TOKEN не задан в переменных окружения');      process.exit(1); }
-if (!ANTHROPIC_KEY) { console.error('❌ ANTHROPIC_KEY не задан в переменных окружения'); process.exit(1); }
+if (!TG_TOKEN)   { console.error('❌ TG_TOKEN не задан в переменных окружения'); process.exit(1); }
+if (!AI_API_KEY) { console.error('❌ AI_COMPAT_API_KEY не задан в переменных окружения'); process.exit(1); }
 
 // ─────────── ХЕЛПЕРЫ: запросы к API ───────────
 
-// Универсальный POST-запрос (для Telegram и Anthropic)
+// Универсальный POST-запрос (для Telegram и VseGPT)
 function apiRequest(hostname, path, data, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify(data);
@@ -55,26 +57,29 @@ function apiRequest(hostname, path, data, extraHeaders = {}) {
   });
 }
 
-// Запрос к Claude (Anthropic API)
-async function callClaude(prompt) {
+// Запрос к VseGPT через OpenAI-compatible API
+async function generateText(prompt) {
+  const endpoint = new URL(AI_BASE_URL + '/chat/completions');
   const result = await apiRequest(
-    'api.anthropic.com',
-    '/v1/messages',
+    endpoint.hostname,
+    endpoint.pathname + endpoint.search,
     {
-      model: 'claude-sonnet-4-6',
+      model: AI_MODEL,
       max_tokens: 1200,
+      temperature: 0.7,
       messages: [{ role: 'user', content: prompt }]
     },
     {
-      'x-api-key': ANTHROPIC_KEY,
-      'anthropic-version': '2023-06-01'
+      'Authorization': `Bearer ${AI_API_KEY}`
     }
   );
 
-  if (!result.content) {
-    throw new Error('Claude API ошибка: ' + JSON.stringify(result));
+  if (result.error || !result.choices || !result.choices[0]) {
+    throw new Error('VseGPT API ошибка: ' + JSON.stringify(result).slice(0, 500));
   }
-  return result.content.map(c => c.text || '').join('').trim();
+  const text = String(result.choices[0].message && result.choices[0].message.content || '').trim();
+  if (!text) throw new Error('VseGPT вернул пустой текст');
+  return text;
 }
 
 // Отправка сообщения в Telegram-канал
@@ -119,7 +124,7 @@ async function publishDeepPost() {
 
   try {
     const prompt = deepPostPrompt(step, weekInStep, topic);
-    const post = await callClaude(prompt);
+    const post = await generateText(prompt);
     console.log('Пост готов, первые 80 символов:', post.substring(0, 80) + '...');
     await publishToAll(post);
   } catch (e) {
@@ -137,7 +142,7 @@ async function publishPracticePost() {
 
   try {
     const prompt = practicePostPrompt(step, practice);
-    const post = await callClaude(prompt);
+    const post = await generateText(prompt);
     console.log('Пост готов, первые 80 символов:', post.substring(0, 80) + '...');
     await publishToAll(post);
   } catch (e) {
@@ -152,7 +157,7 @@ async function publishDiagnosticPost() {
 
   try {
     const prompt = diagnosticPostPrompt(step);
-    const post = await callClaude(prompt);
+    const post = await generateText(prompt);
     console.log('Пост готов, первые 80 символов:', post.substring(0, 80) + '...');
     await publishToAll(post);
   } catch (e) {
@@ -168,6 +173,7 @@ console.log('🤖 Бот "Программа восстановления" за�
 console.log(`📅 Дата старта программы: ${START_DATE}`);
 console.log(`🌍 Часовой пояс: ${TIMEZONE}`);
 console.log(`📡 Каналы: ${CHANNELS.join(', ')}`);
+console.log(`🧠 ИИ: VseGPT / ${AI_MODEL}`);
 
 const { step, weekInStep, weeksPassed } = getCurrentStep(START_DATE);
 console.log(`📍 Сейчас: Шаг ${step.number} (${step.name}), неделя ${weekInStep}/4 этого шага. Всего недель прошло: ${weeksPassed}`);
