@@ -60,26 +60,38 @@ function apiRequest(hostname, path, data, extraHeaders = {}) {
 // Запрос к VseGPT через OpenAI-compatible API
 async function generateText(prompt) {
   const endpoint = new URL(AI_BASE_URL + '/chat/completions');
-  const result = await apiRequest(
-    endpoint.hostname,
-    endpoint.pathname + endpoint.search,
-    {
-      model: AI_MODEL,
-      max_tokens: 1200,
-      temperature: 0.7,
-      messages: [{ role: 'user', content: prompt }]
-    },
-    {
-      'Authorization': `Bearer ${AI_API_KEY}`
-    }
-  );
+  const retryDelays = [2000, 5000, 10000, 20000];
 
-  if (result.error || !result.choices || !result.choices[0]) {
-    throw new Error('VseGPT API ошибка: ' + JSON.stringify(result).slice(0, 500));
+  for (let attempt = 0; ; attempt++) {
+    const result = await apiRequest(
+      endpoint.hostname,
+      endpoint.pathname + endpoint.search,
+      {
+        model: AI_MODEL,
+        max_tokens: 1200,
+        temperature: 0.7,
+        messages: [{ role: 'user', content: prompt }]
+      },
+      {
+        'Authorization': `Bearer ${AI_API_KEY}`
+      }
+    );
+
+    const isRateLimit = result && result.error && Number(result.error.code) === 429;
+    if (isRateLimit && attempt < retryDelays.length) {
+      const delay = retryDelays[attempt];
+      console.warn(`⚠️ VseGPT временно ограничил запрос. Повтор через ${delay / 1000} сек.`);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      continue;
+    }
+
+    if (result.error || !result.choices || !result.choices[0]) {
+      throw new Error('VseGPT API ошибка: ' + JSON.stringify(result).slice(0, 500));
+    }
+    const text = String(result.choices[0].message && result.choices[0].message.content || '').trim();
+    if (!text) throw new Error('VseGPT вернул пустой текст');
+    return text;
   }
-  const text = String(result.choices[0].message && result.choices[0].message.content || '').trim();
-  if (!text) throw new Error('VseGPT вернул пустой текст');
-  return text;
 }
 
 // Отправка сообщения в Telegram-канал
