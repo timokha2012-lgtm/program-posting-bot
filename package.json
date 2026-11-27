@@ -1,13 +1,11 @@
 {
   "name": "program-posting-bot",
   "version": "1.0.0",
-  "description": "Бот, который публикует посты по 11 шагам Программы восстановления личности в Telegram-каналы и раз в неделю выводит диагностику как воронку",
+  "description": "Бот, который публикует посты раз в неделю (Пт 10:00 МСК) в @go_rehab пост по одному из 11 шагов",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test:deep": "node index.js --test-deep",
-    "test:practice": "node index.js --test-practice",
-    "test:diagnostic": "node index.js --test-diagnostic"
+    "dry:deep": "node index.js --dry-deep"
   },
   "dependencies": {
     "node-cron": "^3.0.3"
