@@ -14,7 +14,11 @@ const { deepPostPrompt } = require('./prompts.js');
 const TG_TOKEN       = process.env.TG_TOKEN;        // токен от @BotFather
 const AI_API_KEY     = process.env.AI_COMPAT_API_KEY || process.env.VSEGPT_API_KEY;
 const AI_BASE_URL    = (process.env.AI_COMPAT_BASE_URL || 'https://api.vsegpt.ru/v1').replace(/\/+$/, '');
-const AI_MODEL       = process.env.AI_COMPAT_MODEL || process.env.VSEGPT_MODEL || 'openai/gpt-4.1-mini';
+// Пятничный пост — gpt-5.6-terra. AI_COMPAT_MODEL в Railway сюда больше не влияет;
+// сменить модель можно только явно через STEP_MODEL. Claude не использовать.
+const AI_MODEL       = process.env.STEP_MODEL || 'openai/gpt-5.6-terra';
+const REASONING_EFFORT = process.env.STEP_REASONING_EFFORT || 'medium';
+const MAX_COMPLETION = Number(process.env.STEP_MAX_COMPLETION_TOKENS || 8000);
 const CHANNELS       = ['@go_rehab'];
 const START_DATE     = process.env.START_DATE || '2026-05-12'; // дата старта программы
 const TIMEZONE       = 'Europe/Moscow';
@@ -57,15 +61,15 @@ function apiRequest(hostname, path, data, extraHeaders = {}) {
 }
 
 // Запрос к VseGPT через OpenAI-compatible API.
-// gpt-5-mini — модель с рассуждениями: скрытые рассуждения едят тот же лимит токенов,
-// поэтому лимит 4000 и reasoning_effort=low. Если VseGPT не принимает эти параметры —
+// gpt-5.x — модели с рассуждениями: скрытые рассуждения едят тот же лимит токенов,
+// поэтому лимит с запасом (8000) и reasoning_effort=medium. Если VseGPT не принимает эти параметры —
 // повторяем запрос в старом формате (max_tokens).
 async function callModel(prompt) {
   const endpoint = new URL(AI_BASE_URL + '/chat/completions');
   const retryDelays = [2000, 5000, 10000, 20000];
   const bodies = [
-    { model: AI_MODEL, max_completion_tokens: 4000, reasoning_effort: 'low', messages: [{ role: 'user', content: prompt }] },
-    { model: AI_MODEL, max_tokens: 4000, messages: [{ role: 'user', content: prompt }] },
+    { model: AI_MODEL, max_completion_tokens: MAX_COMPLETION, reasoning_effort: REASONING_EFFORT, messages: [{ role: 'user', content: prompt }] },
+    { model: AI_MODEL, max_tokens: MAX_COMPLETION, messages: [{ role: 'user', content: prompt }] },
   ];
   let b = 0;
   for (let attempt = 0; ; attempt++) {

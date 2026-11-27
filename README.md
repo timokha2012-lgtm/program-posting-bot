@@ -20,7 +20,8 @@ Telegram-бот, публикующий в канал РЯХАБ (@go_rehab) о�
 - `TG_TOKEN` — токен бота от @BotFather
 - `AI_COMPAT_API_KEY` — API-ключ VseGPT
 - `AI_COMPAT_BASE_URL` — по умолчанию `https://api.vsegpt.ru/v1`
-- `AI_COMPAT_MODEL` — по умолчанию `openai/gpt-4.1-mini`
+- `STEP_MODEL` — модель (по умолчанию `openai/gpt-5.6-terra`; `AI_COMPAT_MODEL` не используется)
+- `STEP_REASONING_EFFORT` — по умолчанию `medium`; `STEP_MAX_COMPLETION_TOKENS` — по умолчанию 8000
 - `OWNER_CHAT_ID` — куда слать уведомления об ошибках (по умолчанию 702376537)
 - `START_DATE` — дата старта программы в формате YYYY-MM-DD (по умолчанию 2026-05-12)
 
