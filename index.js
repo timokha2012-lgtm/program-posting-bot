@@ -22,6 +22,9 @@ const MAX_COMPLETION = Number(process.env.STEP_MAX_COMPLETION_TOKENS || 8000);
 const CHANNELS       = ['@go_rehab'];
 const START_DATE     = process.env.START_DATE || '2026-05-12'; // дата старта программы
 const TIMEZONE       = 'Europe/Moscow';
+const REQUEST_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS || 240000); // 4 минуты на запрос
+const RETRY_DELAY_MS = 60 * 60 * 1000; // если пост не вышел — повтор через час
+const MAX_ROUNDS     = 3;              // 10:00, 11:00, 12:00 МСК
 const NOTIFY_CHAT_ID = process.env.OWNER_CHAT_ID || '702376537'; // личка Дмитрия: уведомления об ошибках
 const DRY_RUN        = process.argv.includes('--dry-deep');
 
@@ -54,6 +57,8 @@ function apiRequest(hostname, path, data, extraHeaders = {}) {
         catch (e) { resolve({ raw: chunks, error: e.message }); }
       });
     });
+    // Без таймаута зависший ответ VseGPT молча съедал пятничный пост (04.12, 18.12)
+    req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error(`таймаут ${REQUEST_TIMEOUT_MS / 1000} сек (${hostname})`)));
     req.on('error', reject);
     req.write(body);
     req.end();
@@ -129,10 +134,10 @@ function validateDeepPost(text, finishReason) {
   return problems;
 }
 
-// Генерация с проверкой: одна перегенерация, потом сдаёмся.
+// Генерация с проверкой: до трёх попыток за раунд.
 async function generateText(prompt) {
   const attempts = [];
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     const r = await callModel(prompt);
     const problems = validateDeepPost(r.text, r.finishReason);
     attempts.push({ ...r, problems });
@@ -171,47 +176,74 @@ async function sendToChannel(channelId, text) {
 }
 
 // Публикация поста во все каналы из списка
+// Возвращает список ошибок; пустой — всё опубликовано.
 async function publishToAll(text) {
+  const errors = [];
   for (const channel of CHANNELS) {
     try {
       const result = await sendToChannel(channel, text);
       if (result.ok) {
-        console.log(`✅ Опубликовано в ${channel}`);
+        console.log(`✅ Опубликовано в ${channel}, message_id=${result.result && result.result.message_id}`);
       } else {
-        console.error(`❌ Ошибка публикации в ${channel}:`, result.description);
+        console.error(`❌ Ошибка публикации в ${channel}:`, result.description || result.raw);
+        errors.push(`${channel}: ${result.description || String(result.raw || '').slice(0, 200)}`);
       }
     } catch (e) {
       console.error(`❌ Исключение при публикации в ${channel}:`, e.message);
+      errors.push(`${channel}: ${e.message}`);
     }
   }
+  return errors;
 }
 
 // ─────────── ПЯТНИЧНЫЙ ПОСТ ПО ШАГУ ───────────
-async function publishDeepPost() {
-  console.log(DRY_RUN ? '▶ [dry] Готовлю пост по шагу (без публикации)...' : '▶ Готовлю пост по шагу...');
+let running = false;
+
+// Один раунд. Возвращает { ok, reason, retryable }.
+async function tryDeepPostOnce() {
   const { step, weekInStep } = getCurrentStep(START_DATE);
   const topic = randomFrom(step.topics);
-
   console.log(`Шаг ${step.number} (${step.name}), неделя ${weekInStep}, тема: ${topic.idea}`);
-
   try {
     const prompt = deepPostPrompt(step, weekInStep, topic);
     const res = await generateText(prompt);
     if (!res.ok) {
       const last = res.attempts[res.attempts.length - 1];
       if (DRY_RUN) res.attempts.forEach((a, i) => console.log(`--- попытка ${i + 1} (${a.problems.join('; ')}) ---\n${a.text}\n---`));
-      console.error('❌ Пост по шагу не опубликован: текст дважды не прошёл проверку.');
-      await notifyOwner(`⚠️ Пятничный пост по шагу в @go_rehab не опубликован: текст дважды не прошёл проверку.\nШаг ${step.number} (${step.name}), тема: ${topic.idea}\nПричины: ${last.problems.join('; ')}`);
-      return;
+      return { ok: false, retryable: true, reason: `текст не прошёл проверку. Шаг ${step.number} (${step.name}), тема: ${topic.idea}. Причины: ${last.problems.join('; ')}` };
     }
-    if (DRY_RUN) { console.log(`--- ГОТОВЫЙ ПОСТ (не опубликован) ---\n${res.text}\n---`); return; }
+    if (DRY_RUN) { console.log(`--- ГОТОВЫЙ ПОСТ (не опубликован) ---\n${res.text}\n---`); return { ok: true }; }
     console.log('Пост готов, первые 80 символов:', res.text.substring(0, 80) + '...');
-    await publishToAll(res.text);
+    const errors = await publishToAll(res.text);
+    // Ошибку отправки не повторяем автоматически: Telegram мог принять пост, повтор дал бы дубль.
+    if (errors.length) return { ok: false, retryable: false, reason: `Telegram не принял пост: ${errors.join('; ')}` };
+    return { ok: true };
   } catch (e) {
-    console.error('❌ Ошибка генерации поста по шагу:', e.message);
-    await notifyOwner(`⚠️ Пятничный пост по шагу в @go_rehab не опубликован: ${e.message.slice(0, 300)}`);
+    return { ok: false, retryable: true, reason: `ошибка генерации: ${e.message.slice(0, 300)}` };
   }
 }
+
+async function publishDeepPost(round = 1) {
+  if (round === 1 && running) { console.warn('⚠️ Пост по шагу уже готовится — второй запуск пропущен.'); return; }
+  running = true;
+  console.log(`${DRY_RUN ? '▶ [dry] ' : '▶ '}Готовлю пост по шагу (раунд ${round}/${MAX_ROUNDS})...`);
+  let r;
+  try { r = await tryDeepPostOnce(); }
+  catch (e) { r = { ok: false, retryable: true, reason: `непредвиденная ошибка: ${e.message}` }; }
+  if (r.ok) { running = false; return; }
+  console.error(`❌ Раунд ${round}: ${r.reason}`);
+  if (r.retryable && round < MAX_ROUNDS && !DRY_RUN) {
+    console.log(`🔁 Повтор через ${RETRY_DELAY_MS / 60000} мин.`);
+    setTimeout(() => publishDeepPost(round + 1), RETRY_DELAY_MS);
+    return;
+  }
+  running = false;
+  await notifyOwner(`⚠️ Пятничный пост по шагу в @go_rehab не опубликован (раунд ${round}/${MAX_ROUNDS}): ${r.reason}`);
+}
+
+// Любая неожиданная ошибка процесса — в лог и в личку, а не тихий перезапуск.
+process.on('unhandledRejection', (e) => { console.error('❌ unhandledRejection:', e); notifyOwner(`⚠️ program-posting-bot: необработанная ошибка: ${String(e && e.message || e).slice(0, 300)}`); });
+process.on('uncaughtException', (e) => { console.error('❌ uncaughtException:', e); notifyOwner(`⚠️ program-posting-bot упал: ${String(e && e.message || e).slice(0, 300)}`).finally(() => process.exit(1)); });
 
 // ─────────── РАСПИСАНИЕ ───────────
 // Формат cron: "минута час день_месяца месяц день_недели"
