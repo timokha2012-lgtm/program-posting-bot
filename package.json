@@ -1,7 +1,7 @@
 {
   "name": "program-posting-bot",
   "version": "1.0.0",
-  "description": "Бот, который публикует посты раз в неделю (Пт 10:00 МСК) в @go_rehab пост по одному из 11 шагов",
+  "description": "Бот, который публикует посты дважды в неделю (Вт 18:00 и Пт 10:00 МСК) в @go_rehab пост по одному из 11 шагов",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
