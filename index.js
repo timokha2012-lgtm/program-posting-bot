@@ -1,7 +1,7 @@
 // Файл: index.js
 // Главный файл бота. Не пугайся, разберём по кусочкам.
-// Бот публикует в @go_rehab два поста по шагу в неделю (решение Дмитрия 20.12.2026).
-// Расписание: Вт 18:00 и Пт 10:00 МСК (cron с timezone Europe/Moscow). Других постов нет.
+// Бот публикует в @go_rehab три поста по шагу в неделю (решение Дмитрия 20.12.2026).
+// Расписание: Пн, Ср, Пт 10:00 МСК (cron с timezone Europe/Moscow). Других постов нет.
 // Проверка без публикации: node index.js --dry-deep (ничего не отправляет ни в канал, ни в личку).
 
 const https = require('https');
@@ -262,10 +262,9 @@ if (DRY_RUN) {
   const { step, weekInStep, weeksPassed } = getCurrentStep(START_DATE);
   console.log(`📍 Сейчас: Шаг ${step.number} (${step.name}), неделя ${weekInStep}/4 этого шага. Всего недель прошло: ${weeksPassed}`);
 
-  // Вт 18:00 и Пт 10:00 МСК — посты по шагу. Вт не в 10:00: в это время в @go_rehab выходит рубрика цитат (n8n).
-  cron.schedule('0 18 * * 2', () => publishDeepPost(), { timezone: TIMEZONE });
-  cron.schedule('0 10 * * 5', () => publishDeepPost(), { timezone: TIMEZONE });
-  console.log('🕐 Расписание: Вт 18:00 и Пт 10:00 МСК. Жду время публикации...');
+  // Пн, Ср, Пт 10:00 МСК — посты по шагу. Цитаты (n8n) выходят Вт, Чт, Сб 10:00.
+  cron.schedule('0 10 * * 1,3,5', () => publishDeepPost(), { timezone: TIMEZONE });
+  console.log('🕐 Расписание: Пн, Ср, Пт 10:00 МСК. Жду время публикации...');
 
   // ВНИМАНИЕ: --test-deep публикует НАСТОЯЩИЙ пост в канал. Для проверки — только --dry-deep.
   if (process.argv.includes('--test-deep')) publishDeepPost();
