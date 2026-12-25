@@ -48,7 +48,9 @@ function apiRequest(hostname, path, data, extraHeaders = {}) {
         ...extraHeaders
       }
     };
+    let connected = false; // соединение установлено (TLS прошёл или сокет взят из пула)
     const req = https.request(options, (res) => {
+      connected = true;
       res.setEncoding('utf8');
       let chunks = '';
       res.on('data', c => chunks += c);
@@ -56,10 +58,18 @@ function apiRequest(hostname, path, data, extraHeaders = {}) {
         try { resolve(JSON.parse(chunks)); }
         catch (e) { resolve({ raw: chunks, error: e.message }); }
       });
+      res.on('error', (e) => { if (e && typeof e === 'object') e.requestConnected = true; reject(e); });
+    });
+    req.on('socket', (socket) => {
+      if (!socket.connecting) { connected = true; return; } // переиспользованный сокет
+      socket.once('secureConnect', () => { connected = true; });
     });
     // Без таймаута зависший ответ VseGPT молча съедал пятничный пост (04.12, 18.12)
     req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error(`таймаут ${REQUEST_TIMEOUT_MS / 1000} сек (${hostname})`)));
-    req.on('error', reject);
+    req.on('error', (e) => {
+      if (e && typeof e === 'object') e.requestConnected = connected;
+      reject(e);
+    });
     req.write(body);
     req.end();
   });
@@ -148,13 +158,48 @@ async function generateText(prompt) {
   return { ok: false, attempts };
 }
 
-// Уведомление Дмитрию в личку (в сухом прогоне — только в лог)
+// Настоящая причина ошибки: code, message и вложенные errors (у AggregateError message пустой).
+function describeError(e, depth = 0) {
+  if (e === null || e === undefined) return 'неизвестная ошибка';
+  if (typeof e !== 'object') return hideSecrets(String(e));
+  const parts = [];
+  if (e.code) parts.push(String(e.code));
+  if (e.message) parts.push(String(e.message));
+  if (Array.isArray(e.errors) && depth < 3) {
+    for (const inner of e.errors) parts.push('[' + describeError(inner, depth + 1) + ']');
+  }
+  if (!parts.length && e.name) parts.push(String(e.name));
+  return hideSecrets(parts.join(' ') || 'ошибка без описания');
+}
+
+// Токен бота и URL с токеном не должны попасть в лог или уведомление.
+function hideSecrets(s) {
+  let out = String(s);
+  if (TG_TOKEN) out = out.split(TG_TOKEN).join('[скрыто]');
+  if (AI_API_KEY) out = out.split(AI_API_KEY).join('[скрыто]');
+  return out.replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot[скрыто]');
+}
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Уведомление Дмитрию в личку (в сухом прогоне — только в лог). Возвращает true, если ушло.
 async function notifyOwner(text) {
-  if (DRY_RUN) { console.log(`[dry] уведомление в ${NOTIFY_CHAT_ID} НЕ отправлено:\n${text}`); return; }
+  text = hideSecrets(text);
+  if (DRY_RUN) { console.log(`[dry] уведомление в ${NOTIFY_CHAT_ID} НЕ отправлено:\n${text}`); return true; }
   try {
     const r = await apiRequest('api.telegram.org', `/bot${TG_TOKEN}/sendMessage`, { chat_id: NOTIFY_CHAT_ID, text });
-    if (!r.ok) console.error('❌ Уведомление не ушло:', r.description);
-  } catch (e) { console.error('❌ Уведомление не ушло:', e.message); }
+    if (!r.ok) { console.error('❌ Уведомление не ушло:', hideSecrets(r.description || r.raw || '')); return false; }
+    return true;
+  } catch (e) { console.error('❌ Уведомление не ушло:', describeError(e)); return false; }
+}
+
+// Сообщение владельцу с полным текстом поста. Если не влезает в одно сообщение Telegram (4096),
+// текст уходит отдельными сообщениями следом.
+async function notifyOwnerWithPost(head, postText) {
+  const full = `${head}\n\nТекст поста (для ручной отправки):\n\n${postText}`;
+  if (full.length <= 4000) return notifyOwner(full);
+  await notifyOwner(`${head}\n\nТекст поста — в следующих сообщениях.`);
+  for (let i = 0; i < postText.length; i += 4000) await notifyOwner(postText.slice(i, i + 4000));
 }
 
 function escapeHtml(t) {
@@ -177,20 +222,37 @@ async function sendToChannel(channelId, text) {
 
 // Публикация поста во все каналы из списка
 // Возвращает список ошибок; пустой — всё опубликовано.
+// Если соединение не установилось (запрос точно не ушёл) — повтор ТОГО ЖЕ текста, всего до SEND_CONNECT_ATTEMPTS попыток.
+const SEND_CONNECT_ATTEMPTS = 3;
+const SEND_RETRY_PAUSE_MS = Number(process.env.SEND_RETRY_PAUSE_MS || 5000);
 async function publishToAll(text) {
   const errors = [];
   for (const channel of CHANNELS) {
-    try {
-      const result = await sendToChannel(channel, text);
-      if (result.ok) {
-        console.log(`✅ Опубликовано в ${channel}, message_id=${result.result && result.result.message_id}`);
-      } else {
-        console.error(`❌ Ошибка публикации в ${channel}:`, result.description || result.raw);
-        errors.push(`${channel}: ${result.description || String(result.raw || '').slice(0, 200)}`);
+    for (let attempt = 1; attempt <= SEND_CONNECT_ATTEMPTS; attempt++) {
+      try {
+        const result = await sendToChannel(channel, text);
+        if (result.ok) {
+          console.log(`✅ Опубликовано в ${channel}, message_id=${result.result && result.result.message_id}`);
+        } else {
+          const why = hideSecrets(result.description || result.raw || 'ответ без описания');
+          console.error(`❌ Ошибка публикации в ${channel}:`, why);
+          errors.push(`${channel}: ${why}`);
+        }
+        break;
+      } catch (e) {
+        const why = describeError(e);
+        const notSent = !!e && typeof e === 'object' && e.requestConnected === false;
+        console.error(`❌ Исключение при публикации в ${channel} (попытка ${attempt}/${SEND_CONNECT_ATTEMPTS}): ${why}`);
+        if (notSent && attempt < SEND_CONNECT_ATTEMPTS) {
+          console.log(`🔁 Соединение не установилось, запрос не ушёл — повтор того же текста через ${SEND_RETRY_PAUSE_MS / 1000} сек.`);
+          await sleep(SEND_RETRY_PAUSE_MS);
+          continue;
+        }
+        errors.push(notSent
+          ? `${channel}: соединение не установилось после ${attempt} попыток: ${why}`
+          : `${channel}: ${why}. Связь оборвалась после соединения — пост мог уйти, проверь канал @go_rehab перед повторной отправкой`);
+        break;
       }
-    } catch (e) {
-      console.error(`❌ Исключение при публикации в ${channel}:`, e.message);
-      errors.push(`${channel}: ${e.message}`);
     }
   }
   return errors;
@@ -216,7 +278,7 @@ async function tryDeepPostOnce() {
     console.log('Пост готов, первые 80 символов:', res.text.substring(0, 80) + '...');
     const errors = await publishToAll(res.text);
     // Ошибку отправки не повторяем автоматически: Telegram мог принять пост, повтор дал бы дубль.
-    if (errors.length) return { ok: false, retryable: false, reason: `Telegram не принял пост: ${errors.join('; ')}` };
+    if (errors.length) return { ok: false, retryable: false, reason: `Telegram не принял пост: ${errors.join('; ')}`, postText: res.text };
     return { ok: true };
   } catch (e) {
     return { ok: false, retryable: true, reason: `ошибка генерации: ${e.message.slice(0, 300)}` };
@@ -238,7 +300,12 @@ async function publishDeepPost(round = 1) {
     return;
   }
   running = false;
-  await notifyOwner(`⚠️ Пост по шагу в @go_rehab не опубликован (раунд ${round}/${MAX_ROUNDS}): ${r.reason}`);
+  const roundsNote = r.retryable
+    ? ` (раунд ${round}/${MAX_ROUNDS}, повторов больше не будет)`
+    : (round < MAX_ROUNDS ? ' (повторов не будет)' : ` (раунд ${round}/${MAX_ROUNDS})`);
+  const head = `⚠️ Пост по шагу в @go_rehab не опубликован${roundsNote}: ${r.reason}`;
+  if (r.postText) await notifyOwnerWithPost(head, r.postText);
+  else await notifyOwner(head);
 }
 
 // Любая неожиданная ошибка процесса — в лог и в личку, а не тихий перезапуск.
